@@ -26,9 +26,37 @@ def pdf_gauss(x, mu, sd):
     return math.exp(-0.5 * z * z) / (sd * math.sqrt(2 * math.pi))
 
 
+def _validar_obs(obs):
+    if not obs:
+        raise ValueError("La secuencia de observaciones no puede estar vacía")
+    for o in obs:
+        if len(o) != 2:
+            raise ValueError(f"Cada observación debe ser (perdida, latencia), recibido {o!r}")
+        perdida, lat = o
+        if isinstance(perdida, bool) or perdida not in (0, 1):
+            raise ValueError(f"perdida debe ser 0 o 1, recibido {perdida!r}")
+        if perdida == 0 and (isinstance(lat, bool) or not isinstance(lat, (int, float)) or not math.isfinite(lat)):
+            raise ValueError(f"latencia debe ser finita cuando perdida=0, recibido {lat!r}")
+
+
 class ModeloCanal:
     def __init__(self, pi, A, p, mu, sd):
-        self.pi, self.A, self.p, self.mu, self.sd = pi, A, p, mu, sd
+        if len(pi) != K or len(A) != K or any(len(row) != K for row in A):
+            raise ValueError(f"pi y A deben tener dimensión K={K}")
+        if len(p) != K or len(mu) != K or len(sd) != K:
+            raise ValueError(f"p, mu y sd deben tener longitud K={K}")
+        if any(x < 0.0 or not math.isfinite(x) for x in pi) or abs(sum(pi) - 1.0) > 1e-6:
+            raise ValueError("pi debe ser una distribución válida que sume 1")
+        for i, row in enumerate(A):
+            if any(x < 0.0 or not math.isfinite(x) for x in row) or abs(sum(row) - 1.0) > 1e-6:
+                raise ValueError(f"La fila {i} de A debe ser no negativa y sumar 1")
+        if any(not (0.0 <= x <= 1.0) or not math.isfinite(x) for x in p):
+            raise ValueError("Las probabilidades de pérdida p deben estar en [0, 1]")
+        if any(not math.isfinite(x) for x in mu):
+            raise ValueError("Las medias mu deben ser finitas")
+        if any(x <= 0.0 or not math.isfinite(x) for x in sd):
+            raise ValueError("Las desviaciones estándar sd deben ser > 0 y finitas")
+        self.pi, self.A, self.p, self.mu, self.sd = list(pi), [list(r) for r in A], list(p), list(mu), list(sd)
 
     def ordenado(self):
         """Reetiqueta los estados: 0 = menor latencia media (Bueno), 1 = Malo."""
@@ -57,6 +85,7 @@ def emision(m, s, o):
 # ---------------------------------------------------------------------------
 def forward_backward(m, obs):
     """Devuelve alpha, beta (normalizados), c (factores de escala), B y log-verosimilitud."""
+    _validar_obs(obs)
     T = len(obs)
     B = [[emision(m, s, obs[t]) for s in range(K)] for t in range(T)]
     alpha = [[0.0] * K for _ in range(T)]
@@ -65,26 +94,47 @@ def forward_backward(m, obs):
     for s in range(K):
         alpha[0][s] = m.pi[s] * B[0][s]
     c[0] = sum(alpha[0])
-    alpha[0] = [a / c[0] for a in alpha[0]]
+    if c[0] <= 0.0:
+        c[0] = UMBRAL
+        alpha[0] = [1.0 / K] * K
+    else:
+        alpha[0] = [a / c[0] for a in alpha[0]]
     for t in range(1, T):
         for j in range(K):
             alpha[t][j] = B[t][j] * sum(alpha[t - 1][i] * m.A[i][j] for i in range(K))
         c[t] = sum(alpha[t])
-        alpha[t] = [a / c[t] for a in alpha[t]]
+        if c[t] <= 0.0:
+            c[t] = UMBRAL
+            alpha[t] = [1.0 / K] * K
+        else:
+            alpha[t] = [a / c[t] for a in alpha[t]]
 
     beta = [[1.0] * K for _ in range(T)]
     for t in range(T - 2, -1, -1):
+        denom = max(c[t + 1], UMBRAL)
         for i in range(K):
-            beta[t][i] = sum(m.A[i][j] * B[t + 1][j] * beta[t + 1][j] for j in range(K)) / c[t + 1]
+            beta[t][i] = sum(m.A[i][j] * B[t + 1][j] * beta[t + 1][j] for j in range(K)) / denom
 
-    loglik = sum(math.log(x) for x in c)
+    loglik = sum(math.log(max(x, UMBRAL)) for x in c)
     return alpha, beta, c, B, loglik
 
 
 def gamma_en(alpha, beta, t):
     g = [alpha[t][s] * beta[t][s] for s in range(K)]
     z = sum(g)
+    if z <= 0.0:
+        return [1.0 / K] * K
     return [x / z for x in g]
+
+
+def xi_en(alpha, beta, A, B, c, t):
+    """Calcula xi_t(i, j) = P(S_t=i, S_{t+1}=j | O) normalizado."""
+    denom = max(c[t + 1], UMBRAL)
+    raw = [[alpha[t][i] * A[i][j] * B[t + 1][j] * beta[t + 1][j] / denom for j in range(K)] for i in range(K)]
+    z = sum(sum(row) for row in raw)
+    if z <= 0.0:
+        return [[1.0 / (K * K)] * K for _ in range(K)]
+    return [[val / z for val in row] for row in raw]
 
 
 def estados_suavizados(m, obs):
@@ -105,6 +155,9 @@ def estados_filtrados(m, obs):
 def baum_welch(obs, m, max_iter=150, tol=1e-3, pseudo=1.0):
     """Ajusta el modelo por EM. `pseudo` = pseudoconteo (suavizado de Laplace) para evitar ceros.
     Devuelve (modelo, historial de log-verosimilitud)."""
+    _validar_obs(obs)
+    if max_iter < 1 or tol < 0.0 or pseudo < 0.0:
+        raise ValueError("max_iter >= 1, tol >= 0 y pseudo >= 0 requeridos")
     T = len(obs)
     hist = []
     previo = None
@@ -138,15 +191,28 @@ def baum_welch(obs, m, max_iter=150, tol=1e-3, pseudo=1.0):
                     sx[s] += g[s] * lat
                     sx2[s] += g[s] * lat * lat
             if t < T - 1:
+                xi_t = xi_en(alpha, beta, m.A, B, c, t)
                 for i in range(K):
-                    sg_tr[i] += g[i]
+                    sg_tr[i] += sum(xi_t[i])
                     for j in range(K):
-                        xi[i][j] += alpha[t][i] * m.A[i][j] * B[t + 1][j] * beta[t + 1][j] / c[t + 1]
+                        xi[i][j] += xi_t[i][j]
 
         # ----- Paso M: nuevos parámetros a partir de los conteos esperados -----
         pi = gamma0
-        A = [[(xi[i][j] + pseudo) / (sg_tr[i] + K * pseudo) for j in range(K)] for i in range(K)]
-        p = [(w_per[s] + pseudo) / (sg[s] + 2 * pseudo) for s in range(K)]
+        A = []
+        for i in range(K):
+            denom_a = sg_tr[i] + K * pseudo
+            if denom_a > 0.0:
+                A.append([(xi[i][j] + pseudo) / denom_a for j in range(K)])
+            else:
+                A.append(list(m.A[i]))
+        p = []
+        for s in range(K):
+            denom_p = sg[s] + 2.0 * pseudo
+            if denom_p > 0.0:
+                p.append((w_per[s] + pseudo) / denom_p)
+            else:
+                p.append(m.p[s])
         mu, sd = list(m.mu), list(m.sd)
         for s in range(K):
             if w_ack[s] > 1e-9:
@@ -165,17 +231,24 @@ def baum_welch(obs, m, max_iter=150, tol=1e-3, pseudo=1.0):
 # ---------------------------------------------------------------------------
 def inicializar_aleatorio(rng, obs):
     """Parámetros arbitrarios (sin ordenar a propósito, para observar el label switching)."""
+    _validar_obs(obs)
     lats = [o[1] for o in obs if not o[0]]
     n = len(lats)
-    media = sum(lats) / n
-    sd_glob = math.sqrt(sum((x - media) ** 2 for x in lats) / n)
+    if n == 0:
+        mu_init = [rng.uniform(10.0, 30.0), rng.uniform(50.0, 100.0)]
+        sd_init = [5.0, 5.0]
+    else:
+        media = sum(lats) / n
+        sd_glob = math.sqrt(sum((x - media) ** 2 for x in lats) / n)
+        mu_init = [rng.choice(lats), rng.choice(lats)]
+        sd_init = [max(sd_glob, 1.0), max(sd_glob, 1.0)]
     d0, d1 = rng.uniform(0.7, 0.97), rng.uniform(0.7, 0.97)
     return ModeloCanal(
         pi=[0.5, 0.5],
         A=[[d0, 1 - d0], [1 - d1, d1]],
         p=[rng.uniform(0.0, 0.7), rng.uniform(0.0, 0.7)],
-        mu=[rng.choice(lats), rng.choice(lats)],
-        sd=[max(sd_glob, 1.0), max(sd_glob, 1.0)],
+        mu=mu_init,
+        sd=sd_init,
     )
 
 

@@ -1,0 +1,30 @@
+test_sin_random_gauss_en_canal (test_01_dependencias.TestDependencias.test_sin_random_gauss_en_canal) ... ok
+test_solo_stdlib_permitida_en_codigo_fuente (test_01_dependencias.TestDependencias.test_solo_stdlib_permitida_en_codigo_fuente) ... ok
+test_box_muller_media_y_desv (test_02_canal.TestCanal.test_box_muller_media_y_desv) ... ok
+test_cantidades_teoricas_y_simulacion (test_02_canal.TestCanal.test_cantidades_teoricas_y_simulacion) ... ok
+test_validacion_parametros (test_02_canal.TestCanal.test_validacion_parametros) ... ok
+test_estimacion_ml_invalida (test_03_estimacion_perdida.TestEstimacionPerdida.test_estimacion_ml_invalida) ... ok
+test_estimacion_ml_valida (test_03_estimacion_perdida.TestEstimacionPerdida.test_estimacion_ml_valida) ... ok
+test_posterior_beta_validacion_y_actualizacion (test_03_estimacion_perdida.TestEstimacionPerdida.test_posterior_beta_validacion_y_actualizacion) ... ok
+test_beta_1_2_analitico (test_04_beta_intervalos.TestBetaIntervalos.test_beta_1_2_analitico) ... ok
+test_beta_2_1_analitico (test_04_beta_intervalos.TestBetaIntervalos.test_beta_2_1_analitico) ... ok
+test_beta_uniforme_analitico (test_04_beta_intervalos.TestBetaIntervalos.test_beta_uniforme_analitico) ... ok
+test_simetria_y_validacion_intervalo (test_04_beta_intervalos.TestBetaIntervalos.test_simetria_y_validacion_intervalo) ... ok
+test_baum_welch_cero_ocupacion_sin_pseudo (test_05_hmm_validacion.TestHMMValidacion.test_baum_welch_cero_ocupacion_sin_pseudo) ... ok
+test_modelo_invalido (test_05_hmm_validacion.TestHMMValidacion.test_modelo_invalido) ... ok
+test_secuencia_vacia_y_sin_acks (test_05_hmm_validacion.TestHMMValidacion.test_secuencia_vacia_y_sin_acks) ... ok
+test_enumeracion_exhaustiva_t5 (test_06_forward_backward_exacto.TestForwardBackwardExacto.test_enumeracion_exhaustiva_t5) ... ok
+test_gamma_xi_normalizacion_y_marginal (test_07_hmm_consistencia.TestHMMConsistencia.test_gamma_xi_normalizacion_y_marginal) ... ok
+test_monotonia_em_puro (test_07_hmm_consistencia.TestHMMConsistencia.test_monotonia_em_puro) ... ok
+test_ordenado_invariante (test_07_hmm_consistencia.TestHMMConsistencia.test_ordenado_invariante) ... ok
+test_dataset_constante_no_colapsa (test_08_gmm_em.TestGMM.test_dataset_constante_no_colapsa) ... ok
+test_loglik_final_coincide_sin_convergencia (test_08_gmm_em.TestGMM.test_loglik_final_coincide_sin_convergencia) ... ok
+test_validaciones_gmm (test_08_gmm_em.TestGMM.test_validaciones_gmm) ... ok
+test_matriz_confusion_y_baseline (test_09_metricas_anomalias.TestMetricasAnomalias.test_matriz_confusion_y_baseline) ... ok
+test_escenario_6_ejecuta (test_10_integracion.TestIntegracion.test_escenario_6_ejecuta) ... ok
+test_hmm_base_y_solapado (test_10_integracion.TestIntegracion.test_hmm_base_y_solapado) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 4.157s
+
+OK

@@ -49,7 +49,7 @@ def exp_A():
     }
     filas = ["err P(B->M)", "err P(M->B)", "err p_pérdida B", "err p_pérdida M", "err mu B (ms)",
              "err mu M (ms)", "err sd M (ms)", "error rel. racha M", "exactitud suavizado", "exactitud filtrado",
-             "loglik aprendida - verdad"]
+             "exactitud mayoritario", "F1 Malo (suavizado)", "loglik aprendida - verdad"]
     tabla = {}
     for nombre, params in canales.items():
         acc = {f: [] for f in filas}
@@ -66,6 +66,8 @@ def exp_A():
             acc["error rel. racha M"].append(abs(m.duracion_media_mal() - 1 / c.p_mb) / (1 / c.p_mb))
             acc["exactitud suavizado"].append(r["acc_suav"])
             acc["exactitud filtrado"].append(r["acc_filt"])
+            acc["exactitud mayoritario"].append(r["metricas_suav"]["acc_mayoritario"])
+            acc["F1 Malo (suavizado)"].append(r["metricas_suav"]["por_estado"][1]["f1"])
             acc["loglik aprendida - verdad"].append(r["corridas"][r["mejor"]]["loglik"] - r["ll_verdad"])
         tabla[nombre] = acc
     print("  %-28s" % "métrica" + "".join("%-22s" % n for n in canales))
@@ -130,33 +132,38 @@ def exp_D():
 
 
 def exp_E():
-    titulo("E. Detección de anomalías según su intensidad (umbral = percentil 0.5%, 10 semillas)")
-    print("  %-34s | %-18s | %-18s | %s" % ("tipo de anomalía (100 por prueba)", "precisión", "recall", "falsos positivos / 1800"))
+    titulo("E. Detección de anomalías (train/cal/test separados, umbral = percentil 0.5%, 10 semillas)")
+    print("  %-34s | %-16s | %-16s | %-16s | %s" % (
+        "tipo de anomalía (100 por prueba)", "precisión", "recall", "FPR real (%)", "normales reales"))
     tipos = {
         "extremas: 150-400 ms": (150, 400),
         "moderadas: 110-150 ms": (110, 150),
         "leves: 95-110 ms": (95, 110),
         "casi nulas: 1-4 ms": (1, 4),
     }
-    res = {t: ([], [], []) for t in tipos}
+    res = {t: ([], [], [], []) for t in tipos}
     for s in SEMILLAS[:10]:
         train = latencias_de(CanalGilbertElliott(**PARAMS_BASE, seed=s), 3000)
+        cal = latencias_de(CanalGilbertElliott(**PARAMS_BASE, seed=s + 2500), 2000)
         mz, _, _ = mg.entrenar_con_reinicios(train, 2, random.Random(s), reinicios=3)
-        umbral = mg.umbral_anomalia(mz, train, 0.005)
-        normales = latencias_de(CanalGilbertElliott(**PARAMS_BASE, seed=s + 5000), 2000)[:1800]
+        umbral = mg.umbral_anomalia(mz, cal, 0.005)
+        normales = latencias_de(CanalGilbertElliott(**PARAMS_BASE, seed=s + 5000), 2000)
+        n_norm = len(normales)
         rng = random.Random(s + 1)
         for t, (lo, hi) in tipos.items():
             anom = [rng.uniform(lo, hi) for _ in range(100)]
             datos = normales + anom
-            et = [0] * len(normales) + [1] * 100
+            et = [0] * n_norm + [1] * 100
             pred = mg.detectar(mz, datos, umbral)
             tp = sum(1 for p, e in zip(pred, et) if p and e)
             fp = sum(1 for p, e in zip(pred, et) if p and not e)
             res[t][0].append(tp / (tp + fp) if tp + fp else 0.0)
             res[t][1].append(tp / 100)
-            res[t][2].append(fp)
-    for t, (pr, rc, fp) in res.items():
-        print("  %-34s | %-18s | %-18s | %.1f ± %.1f" % (t, ms(pr, 2), ms(rc, 2), media(fp), desv(fp)))
+            res[t][2].append(100.0 * fp / n_norm if n_norm else 0.0)
+            res[t][3].append(n_norm)
+    for t, (pr, rc, fpr, nn) in res.items():
+        print("  %-34s | %-16s | %-16s | %-16s | %.1f ± %.1f" % (
+            t, ms(pr, 2), ms(rc, 2), ms(fpr, 2), media(nn), desv(nn)))
 
 
 def rachas_perdida(per):

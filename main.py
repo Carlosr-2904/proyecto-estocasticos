@@ -53,6 +53,35 @@ def guardar_csv(nombre, columnas):
     print("  -> guardado %s" % ruta)
 
 
+def metricas_clasificacion(reales, pred):
+    """Calcula matriz de confusión 2x2, precision/recall/F1 por estado y baseline mayoritario."""
+    n = len(reales)
+    cm = [[0, 0], [0, 0]]
+    for r, p in zip(reales, pred):
+        cm[r][p] += 1
+    por_estado = {}
+    for s in (0, 1):
+        tp = cm[s][s]
+        fp = cm[1 - s][s]
+        fn = cm[s][1 - s]
+        prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+        por_estado[s] = {"tp": tp, "fp": fp, "fn": fn, "precision": prec, "recall": rec, "f1": f1}
+    c0 = sum(1 for r in reales if r == 0)
+    c1 = n - c0
+    clase_may = 0 if c0 >= c1 else 1
+    acc_may = max(c0, c1) / n if n > 0 else 0.0
+    acc = (cm[0][0] + cm[1][1]) / n if n > 0 else 0.0
+    return {
+        "cm": cm,
+        "por_estado": por_estado,
+        "acc": acc,
+        "clase_mayoritaria": clase_may,
+        "acc_mayoritario": acc_may,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Evaluación completa del HMM sobre una simulación
 # ---------------------------------------------------------------------------
@@ -67,16 +96,26 @@ def evaluar_hmm(params, N, reinicios, seed, verbose=True):
     ll_verdad = hmm.forward_backward(verdad, obs)[4]
     suav = hmm.estados_suavizados(m, obs)
     filt = hmm.estados_filtrados(m, obs)
-    acc_s = sum(1 for a, b in zip(suav, est) if a == b) / N
-    acc_f = sum(1 for a, b in zip(filt, est) if a == b) / N
+    met_s = metricas_clasificacion(est, suav)
+    met_f = metricas_clasificacion(est, filt)
+    acc_s = met_s["acc"]
+    acc_f = met_f["acc"]
     res = dict(canal=canal, obs=obs, corridas=corridas, mejor=mejor, modelo=m,
-               ll_verdad=ll_verdad, acc_suav=acc_s, acc_filt=acc_f, estados=est)
+               ll_verdad=ll_verdad, acc_suav=acc_s, acc_filt=acc_f, estados=est,
+               metricas_suav=met_s, metricas_filt=met_f)
     if verbose:
         imprimir_parametros(canal, m)
         print("  Log-verosimilitud aprendida: %.1f   |   con parámetros verdaderos: %.1f"
               % (corridas[mejor]["loglik"], ll_verdad))
-        print("  Exactitud del estado oculto:  suavizado = %.1f%%   filtrado = %.1f%%"
-              % (100 * acc_s, 100 * acc_f))
+        print("  Exactitud del estado oculto:  suavizado = %.1f%%   filtrado = %.1f%%   mayoritario = %.1f%%"
+              % (100 * acc_s, 100 * acc_f, 100 * met_s["acc_mayoritario"]))
+        cm = met_s["cm"]
+        print("  Matriz de confusión (suavizado, filas=real [B,M], cols=pred [B,M]): [[%d, %d], [%d, %d]]"
+              % (cm[0][0], cm[0][1], cm[1][0], cm[1][1]))
+        for s, nom in ((0, "Bueno"), (1, "Malo")):
+            st = met_s["por_estado"][s]
+            print("    Estado %-5s: precision=%.3f  recall=%.3f  F1=%.3f"
+                  % (nom, st["precision"], st["recall"], st["f1"]))
         print("  Racha media en estado Malo:   real = %.1f paquetes   aprendida = %.1f paquetes"
               % (1 / canal.p_mb, m.duracion_media_mal()))
     return res
@@ -225,14 +264,17 @@ def escenario_5():
 
 
 def escenario_6():
-    titulo("ESCENARIO 6: inyección de anomalías en la latencia")
+    titulo("ESCENARIO 6: inyección de anomalías en la latencia (train / calibración / test separados)")
     canal_ent = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA)
     train = latencias_de(canal_ent, 3000)
+    canal_cal = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA + 50)
+    cal = latencias_de(canal_cal, 2000)
     rng = random.Random(SEMILLA)
     mz, hist, rein = mg.entrenar_con_reinicios(train, 2, rng, reinicios=5)
+    print("  Muestras: train=%d  calibración=%d" % (len(train), len(cal)))
     for i in range(2):
         print("  Componente %d: w=%.2f  mu=%.1f  sd=%.1f" % (i, mz.w[i], mz.mu[i], math.sqrt(mz.var[i])))
-    print("  %10s | %9s | %9s | %9s | %s" % ("percentil", "umbral", "precisión", "recall", "falsos positivos normales"))
+    print("  %10s | %9s | %9s | %9s | %8s | %s" % ("percentil", "umbral", "precisión", "recall", "FPR real", "falsos positivos"))
     canal_test = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA + 99)
     normales = latencias_de(canal_test, 2000)
     arng = random.Random(SEMILLA + 7)
@@ -240,20 +282,27 @@ def escenario_6():
     etiquetas = [0] * len(normales) + [1] * len(anomalas)
     datos = normales + anomalas
     for perc in (0.001, 0.005, 0.01, 0.02):
-        umbral = mg.umbral_anomalia(mz, train, perc)
+        umbral = mg.umbral_anomalia(mz, cal, perc)
         pred = mg.detectar(mz, datos, umbral)
         tp = sum(1 for p, e in zip(pred, etiquetas) if p and e)
         fp = sum(1 for p, e in zip(pred, etiquetas) if p and not e)
         fn = sum(1 for p, e in zip(pred, etiquetas) if not p and e)
         prec = tp / (tp + fp) if tp + fp else 0.0
         rec = tp / (tp + fn) if tp + fn else 0.0
-        print("  %9.1f%% | %9.2f | %8.1f%% | %8.1f%% | %d de %d" % (
-            100 * perc, umbral, 100 * prec, 100 * rec, fp, len(normales)))
+        fpr = fp / len(normales) if normales else 0.0
+        print("  %9.1f%% | %9.2f | %8.1f%% | %8.1f%% | %7.2f%% | %d de %d" % (
+            100 * perc, umbral, 100 * prec, 100 * rec, 100 * fpr, fp, len(normales)))
     print("  Anomalías inyectadas: %d picos (150-400 ms) y %d valores casi nulos (1-4 ms)" % (100, 20))
 
 
+def escenario_7():
+    titulo("ESCENARIO 7: distribuciones gaussianas de latencia significativamente solapadas")
+    print("  mu_b=30.0 (sd=15.0) vs mu_m=50.0 (sd=20.0)  |  N = 3000 paquetes, 5 reinicios")
+    evaluar_hmm(con(mu_b=30.0, sd_b=15.0, mu_m=50.0, sd_m=20.0), 3000, 5, SEMILLA)
+
+
 ESCENARIOS = {1: escenario_1, 2: escenario_2, 3: escenario_3,
-              4: escenario_4, 5: escenario_5, 6: escenario_6}
+              4: escenario_4, 5: escenario_5, 6: escenario_6, 7: escenario_7}
 
 if __name__ == "__main__":
     elegidos = [int(a) for a in sys.argv[1:]] or sorted(ESCENARIOS)
