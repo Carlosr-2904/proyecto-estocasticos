@@ -59,8 +59,19 @@ class ModeloCanal:
         self.pi, self.A, self.p, self.mu, self.sd = list(pi), [list(r) for r in A], list(p), list(mu), list(sd)
 
     def ordenado(self):
-        """Reetiqueta los estados: 0 = menor latencia media (Bueno), 1 = Malo."""
-        idx = sorted(range(K), key=lambda s: self.mu[s])
+        """Reetiqueta los estados: 0 = Bueno, 1 = Malo.
+
+        Criterio principal: menor latencia media. Si las dos medias difieren en
+        menos de 1 ms, el estado con menor tasa de pérdida queda como Bueno:
+        con medias casi iguales, ordenar solo por latencia puede invertir las
+        etiquetas por ruido numérico. Un cruce grande (el estado de baja
+        pérdida termina con media claramente mayor) no se corrige aquí, porque
+        Bueno está definido como el estado de menor latencia.
+        """
+        if abs(self.mu[0] - self.mu[1]) < 1.0:
+            idx = sorted(range(K), key=lambda s: (self.p[s], self.mu[s]))
+        else:
+            idx = sorted(range(K), key=lambda s: (self.mu[s], self.p[s]))
         return ModeloCanal(
             [self.pi[i] for i in idx],
             [[self.A[i][j] for j in idx] for i in idx],
@@ -147,6 +158,26 @@ def estados_filtrados(m, obs):
     """Estado más probable en cada t usando solo evidencia pasada (filtrado)."""
     alpha, _, _, _, _ = forward_backward(m, obs)
     return [max(range(K), key=lambda s: alpha[t][s]) for t in range(len(obs))]
+
+
+def log_pdf_estado(m, s, x):
+    """Log-densidad de una latencia bajo la gaussiana del estado s ya aprendido."""
+    sd = max(m.sd[s], 1e-6)
+    var = sd * sd
+    return -0.5 * math.log(2.0 * math.pi * var) - (x - m.mu[s]) ** 2 / (2.0 * var)
+
+
+def puntajes_latencia_condicional(m, obs, estados):
+    """Log-densidad de cada ACK bajo el estado inferido. None si el paquete se perdió."""
+    if len(obs) != len(estados):
+        raise ValueError("obs y estados deben tener la misma longitud")
+    puntajes = []
+    for (perdida, lat), s in zip(obs, estados):
+        if perdida:
+            puntajes.append(None)
+        else:
+            puntajes.append(log_pdf_estado(m, s, lat))
+    return puntajes
 
 
 # ---------------------------------------------------------------------------

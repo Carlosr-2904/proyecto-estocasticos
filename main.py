@@ -13,7 +13,7 @@ import os
 import random
 import sys
 
-from canal import CanalGilbertElliott, a_observaciones
+from canal import CanalGilbertElliott, a_observaciones, canal_tres_base
 from estimacion_perdida import estimacion_ml, PosteriorBeta
 import hmm
 import mezcla_gaussiana as mg
@@ -223,14 +223,17 @@ def escenario_4():
     print("  Mejor %.2f, peor %.2f (diferencia %.2f). Verdad: %.2f"
           % (max(lls), min(lls), max(lls) - min(lls), r["ll_verdad"]))
     n_sw = sum(c["intercambiado"] for c in r["corridas"])
-    print("  Corridas con etiquetas intercambiadas: %d de %d (equivalentes tras reordenar por latencia)" % (n_sw, R))
+    print("  Corridas con etiquetas intercambiadas: %d de %d" % (n_sw, R))
+    print("  Tras entrenar se reordenan por latencia media. Si las medias difieren en menos de 1 ms,")
+    print("  desempata la tasa de pérdida (menor pérdida = Bueno).")
     cols = {"run%d" % i: c["hist"] for i, c in enumerate(r["corridas"])}
     cols["verdad"] = [r["ll_verdad"]]
     guardar_csv("escenario4_loglik.csv", cols)
     # monotonía de la log-verosimilitud
     caida = min(min(c["hist"][i + 1] - c["hist"][i] for i in range(len(c["hist"]) - 1))
                 for c in r["corridas"])
-    print("  Con pseudoconteos (EM tipo MAP) la mayor caída entre iteraciones fue %.4f (despreciable)" % min(caida, 0.0))
+    print("  Con pseudoconteos (EM tipo MAP) la mayor caída entre iteraciones fue %.4f" % min(caida, 0.0))
+    print("  Con pseudoconteos la verosimilitud de los datos solos no tiene que ser monótona.")
     rng2 = random.Random(SEMILLA + 5)
     peor = 0.0
     for _ in range(R):
@@ -301,8 +304,158 @@ def escenario_7():
     evaluar_hmm(con(mu_b=30.0, sd_b=15.0, mu_m=50.0, sd_m=20.0), 3000, 5, SEMILLA)
 
 
+def _percentil_bajo(valores, percentil):
+    ordenados = sorted(valores)
+    return ordenados[int(percentil * len(ordenados))]
+
+
+def _espaciados(indices, k, separacion):
+    elegidos = []
+    for i in indices:
+        if all(abs(i - e) >= separacion for e in elegidos):
+            elegidos.append(i)
+        if len(elegidos) >= k:
+            break
+    return elegidos
+
+
+def _recall_fijo(m, estado, indices, valores, umbral):
+    if not indices:
+        return 0.0
+    aciertos = 0
+    for t, x in zip(indices, valores):
+        if hmm.log_pdf_estado(m, estado, x) < umbral:
+            aciertos += 1
+    return aciertos / len(indices)
+
+
+def _recall_reinferido(m, obs, indices, valores, umbral, estados_limpios):
+    """Mide recall y cuántas veces el suavizado cambia de estado al ver la anomalía."""
+    if not indices:
+        return 0.0, 0.0
+    inj = list(obs)
+    for t, x in zip(indices, valores):
+        inj[t] = (0, x)
+    nuevos = hmm.estados_suavizados(m, inj)
+    aciertos = 0
+    flips = 0
+    for t, x in zip(indices, valores):
+        if nuevos[t] != estados_limpios[t]:
+            flips += 1
+        if hmm.log_pdf_estado(m, nuevos[t], x) < umbral:
+            aciertos += 1
+    n = len(indices)
+    return aciertos / n, flips / n
+
+
+def escenario_8():
+    titulo("ESCENARIO 8: anomalía condicional al estado inferido, frente a la mezcla marginal")
+    print("  El detector marginal usa la mezcla de latencias. El condicional puntúa cada ACK")
+    print("  con la gaussiana del estado que el suavizado ya asignó.")
+    canal_ent = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA)
+    _, per_tr, lat_tr = canal_ent.simular(3000)
+    obs_tr = a_observaciones(per_tr, lat_tr)
+    rng = random.Random(SEMILLA + 3)
+    corridas, mejor = hmm.entrenar_con_reinicios(obs_tr, 5, rng)
+    m = corridas[mejor]["modelo"]
+    print("  HMM aprendido: mu=(%.1f, %.1f)  sd=(%.1f, %.1f)  p=(%.3f, %.3f)"
+          % (m.mu[0], m.mu[1], m.sd[0], m.sd[1], m.p[0], m.p[1]))
+
+    train_lat = [x for x in lat_tr if x is not None]
+    cal_canal = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA + 50)
+    cal_lat = latencias_de(cal_canal, 2000)
+    _, per_c, lat_c = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA + 51).simular(2000)
+    obs_c = a_observaciones(per_c, lat_c)
+    est_c = hmm.estados_suavizados(m, obs_c)
+    scores_c = [s for s in hmm.puntajes_latencia_condicional(m, obs_c, est_c) if s is not None]
+    umbral_c = _percentil_bajo(scores_c, 0.005)
+    mz, _, _ = mg.entrenar_con_reinicios(train_lat, 2, random.Random(SEMILLA), reinicios=5)
+    umbral_m = mg.umbral_anomalia(mz, cal_lat, 0.005)
+
+    _, per_t, lat_t = CanalGilbertElliott(**PARAMS_BASE, seed=SEMILLA + 99).simular(2500)
+    obs_t = a_observaciones(per_t, lat_t)
+    est_t = hmm.estados_suavizados(m, obs_t)
+    scores_t = hmm.puntajes_latencia_condicional(m, obs_t, est_t)
+    n_ack = sum(s is not None for s in scores_t)
+    fp_c = sum(s is not None and s < umbral_c for s in scores_t)
+    lats_t = [x for x in lat_t if x is not None]
+    fp_m = sum(1 for x in lats_t if mz.log_densidad(x) < umbral_m)
+    print("  Umbral condicional (percentil 0.5%% de calibración) = %.2f" % umbral_c)
+    print("  Umbral marginal    (percentil 0.5%% de calibración) = %.2f" % umbral_m)
+    print("  FPR en prueba limpia: condicional %.2f%% (%d/%d ACK) | marginal %.2f%% (%d/%d)"
+          % (100 * fp_c / n_ack, fp_c, n_ack, 100 * fp_m / len(lats_t), fp_m, len(lats_t)))
+
+    idx_b = _espaciados([t for t, (o, s) in enumerate(zip(obs_t, est_t)) if o[0] == 0 and s == 0], 40, 40)
+    idx_m = _espaciados([t for t, (o, s) in enumerate(zip(obs_t, est_t)) if o[0] == 0 and s == 1], 40, 40)
+    print("  Inyecciones espaciadas: %d sobre estado Bueno y %d sobre estado Malo" % (len(idx_b), len(idx_m)))
+    arng = random.Random(SEMILLA + 11)
+    casos = [
+        ("extrema 150-400 ms, en Bueno", idx_b, 0, [arng.uniform(150, 400) for _ in idx_b]),
+        ("leve 95-110 ms, en Bueno", idx_b, 0, [arng.uniform(95, 110) for _ in idx_b]),
+        ("casi nula 1-4 ms, en Bueno", idx_b, 0, [arng.uniform(1, 4) for _ in idx_b]),
+        ("latencia de Bueno 18-24 ms, en Malo", idx_m, 1, [arng.uniform(18, 24) for _ in idx_m]),
+    ]
+    print("  %-40s | %10s | %10s | %10s | %s" % (
+        "caso", "marg. rec", "cond. fijo", "cond. reinf", "flip estado"))
+    for nombre, indices, estado, valores in casos:
+        rec_m = 0.0
+        if valores:
+            pred = mg.detectar(mz, valores, umbral_m)
+            rec_m = sum(pred) / len(pred)
+        rec_f = _recall_fijo(m, estado, indices, valores, umbral_c)
+        rec_r, flip = _recall_reinferido(m, obs_t, indices, valores, umbral_c, est_t)
+        print("  %-40s | %9.1f%% | %9.1f%% | %9.1f%% | %5.1f%%" % (
+            nombre, 100 * rec_m, 100 * rec_f, 100 * rec_r, 100 * flip))
+    print("  cond. fijo: el estado se infiere con la traza limpia y solo se puntúa la latencia nueva.")
+    print("  cond. reinf: se vuelve a suavizar la traza ya con la latencia anómala.")
+
+
+def escenario_9():
+    titulo("ESCENARIO 9: canal de 3 estados aprendido con un HMM de 2 estados")
+    print("  Verdad: Bueno N(20, 3²) p=0.01; Regular N(50, 10²) p=0.20; Malo N(90, 18²) p=0.55")
+    print("  Transiciones pegajosas. El aprendiz no cambia: sigue teniendo K=2.")
+    canal = canal_tres_base(seed=SEMILLA)
+    pi = canal.distribucion_estacionaria()
+    print("  Ocupación estacionaria: Bueno=%.3f  Regular=%.3f  Malo=%.3f  |  pérdida=%.3f"
+          % (pi[0], pi[1], pi[2], canal.tasa_perdida_real()))
+    est, per, lat = canal.simular(3000)
+    obs = a_observaciones(per, lat)
+    rng = random.Random(SEMILLA + 1)
+    corridas, mejor = hmm.entrenar_con_reinicios(obs, 5, rng)
+    m = corridas[mejor]["modelo"]
+    ll = corridas[mejor]["loglik"]
+    print("  Log-verosimilitud del HMM de 2 estados: %.1f" % ll)
+    print("  Parámetros aprendidos (etiqueta por latencia media):")
+    print("    Bueno: P(permanece)=%.3f  p=%.3f  mu=%.1f  sd=%.1f" % (m.A[0][0], m.p[0], m.mu[0], m.sd[0]))
+    print("    Malo : P(permanece)=%.3f  p=%.3f  mu=%.1f  sd=%.1f" % (m.A[1][1], m.p[1], m.mu[1], m.sd[1]))
+    print("    P(Bueno->Malo)=%.3f   P(Malo->Bueno)=%.3f" % (m.A[0][1], m.A[1][0]))
+    suav = hmm.estados_suavizados(m, obs)
+    print("  Tabla de contingencia (filas = estado verdadero, columnas = estado aprendido):")
+    print("  %-10s | %8s | %8s | %s" % ("verdad", "pred B", "pred M", "n"))
+    nombres = ("Bueno", "Regular", "Malo")
+    for s in range(3):
+        n0 = sum(1 for a, b in zip(est, suav) if a == s and b == 0)
+        n1 = sum(1 for a, b in zip(est, suav) if a == s and b == 1)
+        print("  %-10s | %8d | %8d | %d" % (nombres[s], n0, n1, n0 + n1))
+    print("  Réplica en 5 semillas (N=3000, 3 reinicios): a qué estado aprendido cae Regular")
+    print("  %8s | %10s | %10s | %s" % ("semilla", "Reg->B", "Reg->M", "mu aprendidas"))
+    for i, sem in enumerate(SEMILLA + 17 * k for k in range(5)):
+        c = canal_tres_base(seed=sem)
+        e, p, l = c.simular(3000)
+        o = a_observaciones(p, l)
+        cor, idx = hmm.entrenar_con_reinicios(o, 3, random.Random(sem + 1))
+        mod = cor[idx]["modelo"]
+        pred = hmm.estados_suavizados(mod, o)
+        n_reg = sum(1 for a in e if a == 1)
+        a_b = sum(1 for a, b in zip(e, pred) if a == 1 and b == 0)
+        print("  %8d | %9.1f%% | %9.1f%% | %.1f y %.1f" % (
+            sem, 100 * a_b / n_reg if n_reg else 0.0, 100 * (n_reg - a_b) / n_reg if n_reg else 0.0,
+            mod.mu[0], mod.mu[1]))
+
+
 ESCENARIOS = {1: escenario_1, 2: escenario_2, 3: escenario_3,
-              4: escenario_4, 5: escenario_5, 6: escenario_6, 7: escenario_7}
+              4: escenario_4, 5: escenario_5, 6: escenario_6, 7: escenario_7,
+              8: escenario_8, 9: escenario_9}
 
 if __name__ == "__main__":
     elegidos = [int(a) for a in sys.argv[1:]] or sorted(ESCENARIOS)

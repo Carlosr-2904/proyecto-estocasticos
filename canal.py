@@ -24,6 +24,16 @@ def _validar_prob(valor, nombre):
         raise ValueError(f"{nombre} debe estar en [0, 1], recibido {valor}")
 
 
+def _box_muller(rng, mu, sd):
+    """Normal(mu, sd) con la transformada de Box-Muller y solo uniformes de rng."""
+    u1 = rng.random()
+    while u1 <= 0.0:
+        u1 = rng.random()
+    u2 = rng.random()
+    z = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
+    return mu + sd * z
+
+
 class CanalGilbertElliott:
     def __init__(self, p_bm, p_mb, perd_b, perd_m, mu_b, sd_b, mu_m, sd_m, seed=None):
         _validar_prob(p_bm, "p_bm")
@@ -48,12 +58,7 @@ class CanalGilbertElliott:
 
     def _normal_box_muller(self, mu, sd):
         """Genera Normal(mu, sd) usando exclusivamente random() y Box-Muller."""
-        u1 = self.rng.random()
-        while u1 <= 0.0:
-            u1 = self.rng.random()
-        u2 = self.rng.random()
-        z = math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
-        return mu + sd * z
+        return _box_muller(self.rng, mu, sd)
 
     # ---- cantidades teóricas (para comparar con lo aprendido) ----
     def distribucion_estacionaria(self):
@@ -97,3 +102,95 @@ class CanalGilbertElliott:
 def a_observaciones(perdidas, latencias):
     """Empaqueta (perdida, latencia) por instante; latencia = 0.0 si hubo pérdida."""
     return [(p, 0.0 if l is None else l) for p, l in zip(perdidas, latencias)]
+
+
+class CanalTresEstados:
+    """Canal de tres estados para probar desajuste estructural.
+
+    El aprendiz del proyecto sigue siendo un HMM de dos estados. Este generador
+    solo produce la verdad de un enlace con un estado intermedio que ese HMM
+    no puede representar. Estados: 0 = Bueno, 1 = Regular, 2 = Malo.
+    La latencia usa la misma normal censurada en 1.0 ms que el canal de dos estados.
+    """
+
+    def __init__(self, A, perd, mu, sd, seed=None):
+        if len(A) != 3 or any(len(fila) != 3 for fila in A):
+            raise ValueError("A debe ser una matriz 3x3")
+        for i, fila in enumerate(A):
+            for x in fila:
+                _validar_prob(x, "A[%d]" % i)
+            if abs(sum(fila) - 1.0) > 1e-8:
+                raise ValueError("Cada fila de A debe sumar 1")
+        if len(perd) != 3 or len(mu) != 3 or len(sd) != 3:
+            raise ValueError("perd, mu y sd deben tener longitud 3")
+        for i, p in enumerate(perd):
+            _validar_prob(p, "perd[%d]" % i)
+        for i, m in enumerate(mu):
+            if isinstance(m, bool) or not isinstance(m, (int, float)) or not math.isfinite(m):
+                raise ValueError("mu[%d] debe ser finita" % i)
+        for i, s in enumerate(sd):
+            if isinstance(s, bool) or not isinstance(s, (int, float)) or not math.isfinite(s) or s <= 0.0:
+                raise ValueError("sd[%d] debe ser positiva" % i)
+        self.A = [[float(x) for x in fila] for fila in A]
+        self.perd = tuple(float(x) for x in perd)
+        self.mu = tuple(float(x) for x in mu)
+        self.sd = tuple(float(x) for x in sd)
+        self.rng = random.Random(seed)
+
+    def distribucion_estacionaria(self, iters=10000):
+        """pi tal que pi = pi A, por iteración de potencias."""
+        pi = [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]
+        for _ in range(iters):
+            nuevo = [sum(pi[i] * self.A[i][j] for i in range(3)) for j in range(3)]
+            if sum(abs(nuevo[j] - pi[j]) for j in range(3)) < 1e-15:
+                pi = nuevo
+                break
+            pi = nuevo
+        z = sum(pi)
+        return [x / z for x in pi]
+
+    def tasa_perdida_real(self):
+        pi = self.distribucion_estacionaria()
+        return sum(pi[s] * self.perd[s] for s in range(3))
+
+    def simular(self, n):
+        """Devuelve (estados, perdidas, latencias). estados[t] está en {0, 1, 2}."""
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            raise ValueError("n debe ser un entero >= 0")
+        pi = self.distribucion_estacionaria()
+        u = self.rng.random()
+        s = 0 if u < pi[0] else (1 if u < pi[0] + pi[1] else 2)
+        estados, perdidas, latencias = [], [], []
+        for _ in range(n):
+            estados.append(s)
+            if self.rng.random() < self.perd[s]:
+                perdidas.append(1)
+                latencias.append(None)
+            else:
+                perdidas.append(0)
+                x = _box_muller(self.rng, self.mu[s], self.sd[s])
+                latencias.append(max(1.0, x))
+            u = self.rng.random()
+            acum = 0.0
+            nuevo = 2
+            for j in range(3):
+                acum += self.A[s][j]
+                if u < acum:
+                    nuevo = j
+                    break
+            s = nuevo
+        return estados, perdidas, latencias
+
+
+def canal_tres_base(seed=None):
+    """Enlace con estado intermedio, distinto del Gilbert-Elliott de dos estados.
+
+    Bueno ~ N(20, 3²) con pérdida 0.01; Regular ~ N(50, 10²) con pérdida 0.20;
+    Malo ~ N(90, 18²) con pérdida 0.55. Las ráfagas son pegajosas.
+    """
+    A = [
+        [0.97, 0.03, 0.00],
+        [0.10, 0.80, 0.10],
+        [0.00, 0.15, 0.85],
+    ]
+    return CanalTresEstados(A, (0.01, 0.20, 0.55), (20.0, 50.0, 90.0), (3.0, 10.0, 18.0), seed=seed)

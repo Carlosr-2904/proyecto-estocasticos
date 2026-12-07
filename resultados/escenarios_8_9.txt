@@ -1,0 +1,41 @@
+==============================================================================
+ESCENARIO 8: anomalía condicional al estado inferido, frente a la mezcla marginal
+==============================================================================
+  El detector marginal usa la mezcla de latencias. El condicional puntúa cada ACK
+  con la gaussiana del estado que el suavizado ya asignó.
+  HMM aprendido: mu=(20.1, 81.0)  sd=(2.9, 20.7)  p=(0.010, 0.508)
+  Umbral condicional (percentil 0.5% de calibración) = -6.45
+  Umbral marginal    (percentil 0.5% de calibración) = -8.07
+  FPR en prueba limpia: condicional 0.75% (17/2274 ACK) | marginal 0.66% (15/2274)
+  Inyecciones espaciadas: 40 sobre estado Bueno y 39 sobre estado Malo
+  caso                                     |  marg. rec | cond. fijo | cond. reinf | flip estado
+  extrema 150-400 ms, en Bueno             |     100.0% |     100.0% |     100.0% | 100.0%
+  leve 95-110 ms, en Bueno                 |       0.0% |     100.0% |       0.0% | 100.0%
+  casi nula 1-4 ms, en Bueno               |     100.0% |     100.0% |     100.0% |  97.5%
+  latencia de Bueno 18-24 ms, en Malo      |       0.0% |     100.0% |       0.0% | 100.0%
+  cond. fijo: el estado se infiere con la traza limpia y solo se puntúa la latencia nueva.
+  cond. reinf: se vuelve a suavizar la traza ya con la latencia anómala.
+
+==============================================================================
+ESCENARIO 9: canal de 3 estados aprendido con un HMM de 2 estados
+==============================================================================
+  Verdad: Bueno N(20, 3²) p=0.01; Regular N(50, 10²) p=0.20; Malo N(90, 18²) p=0.55
+  Transiciones pegajosas. El aprendiz no cambia: sigue teniendo K=2.
+  Ocupación estacionaria: Bueno=0.667  Regular=0.200  Malo=0.133  |  pérdida=0.120
+  Log-verosimilitud del HMM de 2 estados: -9135.6
+  Parámetros aprendidos (etiqueta por latencia media):
+    Bueno: P(permanece)=0.968  p=0.011  mu=20.1  sd=3.0
+    Malo : P(permanece)=0.947  p=0.378  mu=62.2  sd=22.5
+    P(Bueno->Malo)=0.032   P(Malo->Bueno)=0.053
+  Tabla de contingencia (filas = estado verdadero, columnas = estado aprendido):
+  verdad     |   pred B |   pred M | n
+  Bueno      |     1888 |        5 | 1893
+  Regular    |        1 |      580 | 581
+  Malo       |        0 |      526 | 526
+  Réplica en 5 semillas (N=3000, 3 reinicios): a qué estado aprendido cae Regular
+   semilla |     Reg->B |     Reg->M | mu aprendidas
+      2024 |       0.2% |      99.8% | 20.1 y 62.2
+      2041 |       0.6% |      99.4% | 19.9 y 59.8
+      2058 |       0.2% |      99.8% | 20.2 y 59.8
+      2075 |       0.1% |      99.9% | 20.0 y 59.9
+      2092 |       0.5% |      99.5% | 19.9 y 58.1

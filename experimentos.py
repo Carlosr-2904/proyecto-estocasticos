@@ -10,6 +10,9 @@ Uso:  python experimentos.py        (todos)     |     python experimentos.py A C
   D: selección del número de componentes con MDL
   E: detección de anomalías según la intensidad de la anomalía
   F: ráfagas reales frente a la suposición de pérdidas independientes
+
+Los escenarios 8 (anomalía condicional al estado) y 9 (canal de 3 estados
+aprendido con K=2) se ejecutan desde main.py.
 """
 import math
 import random

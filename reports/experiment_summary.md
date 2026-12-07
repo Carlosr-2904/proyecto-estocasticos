@@ -23,3 +23,10 @@ Todos los resultados abajo corresponden a ejecuciones posteriores a las correcci
 - **Exp D (Selección de $k$ por MDL, 10 semillas)**: `k=2` fue elegido en `10 de 10` semillas; con `k=4`, hubo componentes casi idénticas ($<2$ ms) en `9 de 10` semillas ([exp_D.txt](../resultados/exp_D.txt)).
 - **Exp E (Detección de anomalías, 10 semillas, train/cal/test separados)**: ver [exp_E.txt](../resultados/exp_E.txt). Con `1780.9 ± 32.9` normales reales y umbral al `0.5%`, la FPR real fue `0.49 ± 0.25%`; recall `1.00 ± 0.00` en extremas (`150-400 ms`) y casi nulas (`1-4 ms`), `0.74 ± 0.06` en moderadas (`110-150 ms`) y `0.00 ± 0.00` en leves (`95-110 ms`).
 - **Exp F (Ráfagas reales vs i.i.d.)**: en `ráfagas largas`, la racha media real es `1.84 ± 0.06` (máxima `9.7`) frente a `1.23 ± 0.02` si las pérdidas fueran i.i.d.
+
+## 3. Escenarios 8 y 9 (`main.py`, corrida posterior)
+
+Salida completa en [escenarios_8_9.txt](../resultados/escenarios_8_9.txt).
+
+- **Escenario 8 (anomalía condicional al estado, percentil 0,5 %)**: FPR en prueba limpia `0,75 %` (condicional) y `0,66 %` (mezcla). Con el estado fijado en la traza limpia, el recall condicional es `100 %` en los cuatro casos, incluido `95–110 ms` durante Bueno y `18–24 ms` durante Malo, donde la mezcla tiene recall `0 %`. Si se vuelve a suavizar la traza ya contaminada, el estado cambia y el recall condicional de esos dos casos cae a `0 %`; los extremos (`150–400 ms` y `1–4 ms`) siguen detectándose.
+- **Escenario 9 (3 estados verdaderos, HMM de 2)**: ocupación estacionaria Bueno `0,667`, Regular `0,200`, Malo `0,133`. El modelo recupera Bueno (`μ ≈ 20,1`, `σ ≈ 3,0`, `p ≈ 0,011`) y fusiona Regular con Malo en un solo estado (`μ ≈ 62`, `σ ≈ 22`, `p ≈ 0,38`). En la semilla 2024, Regular cae en el estado aprendido Malo en 580 de 581 paquetes. En 5 semillas, Regular se asigna a ese estado en más del `99 %`.
