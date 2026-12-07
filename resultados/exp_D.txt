@@ -1,0 +1,9 @@
+
+======================================================================================
+D. Selección de k en la mezcla de latencia con MDL (10 semillas, 3 reinicios; k verdadero = 2)
+======================================================================================
+  k=1 elegido en  0 de 10 semillas
+  k=2 elegido en 10 de 10 semillas
+  k=3 elegido en  0 de 10 semillas
+  k=4 elegido en  0 de 10 semillas
+  Con k=4, hubo componentes casi idénticas (medias a <2 ms) en 9 de 10 semillas
